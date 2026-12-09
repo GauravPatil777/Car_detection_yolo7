@@ -1,0 +1,333 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Car Detection</title>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 850px;
+            margin: 40px auto;
+            padding: 0 20px;
+            background: #f8f9fa;
+            color: #333;
+        }
+
+        h1, h2 {
+            font-weight: 600;
+        }
+
+        .section {
+            background: white;
+            padding: 20px;
+            margin-bottom: 20px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+        }
+
+        input[type="range"] {
+            width: 100%;
+            margin: 15px 0;
+        }
+
+        button {
+            padding: 10px 20px;
+            background: #2563eb;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+
+        button:disabled {
+            background: #999;
+            cursor: not-allowed;
+        }
+
+        canvas {
+            display: none;
+            max-width: 100%;
+            height: auto;
+            margin-top: 20px;
+            border: 1px solid #ddd;
+        }
+
+        #result {
+            color: green;
+            margin-top: 15px;
+        }
+
+        #error {
+            color: red;
+            margin-top: 15px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            background: white;
+        }
+
+        th, td {
+            padding: 10px;
+            border: 1px solid #ddd;
+            text-align: left;
+        }
+
+        th {
+            background: #eee;
+        }
+
+        .table-wrapper {
+            overflow-x: auto;
+        }
+    </style>
+</head>
+
+<body>
+
+    <h1>Car Detection</h1>
+    <p>Upload an image to detect cars using YOLO11n.</p>
+
+    <div class="section">
+        <h2>Upload Image</h2>
+
+        <input type="file" id="imageInput"
+               accept=".jpg,.jpeg,.png,image/jpeg,image/png">
+
+        <br><br>
+
+        <img id="preview" style="display:none; max-width:100%; max-height:350px;">
+
+        <h3>Confidence Threshold: <span id="confidenceValue">0.35</span></h3>
+
+        <input type="range" id="confidence"
+               min="0.1" max="0.95" step="0.01" value="0.35">
+
+        <br>
+
+        <button id="detectBtn" disabled>Detect Cars</button>
+
+        <p id="result"></p>
+        <p id="error"></p>
+
+        <canvas id="canvas"></canvas>
+    </div>
+
+    <div class="section">
+        <h2>Recent Scans</h2>
+
+        <div class="table-wrapper">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Filename</th>
+                        <th>Cars</th>
+                        <th>Confidence</th>
+                        <th>Time (ms)</th>
+                        <th>Date</th>
+                    </tr>
+                </thead>
+
+                <tbody id="historyBody">
+                    <tr>
+                        <td colspan="5">Loading...</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+<script>
+
+    const imageInput = document.getElementById("imageInput");
+    const preview = document.getElementById("preview");
+    const confidence = document.getElementById("confidence");
+    const confidenceValue = document.getElementById("confidenceValue");
+    const detectBtn = document.getElementById("detectBtn");
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+
+    let selectedImage = null;
+    let imageURL = null;
+
+    // Update confidence value.
+    confidence.addEventListener("input", () => {
+        confidenceValue.textContent = Number(confidence.value).toFixed(2);
+    });
+
+    // Preview the selected image.
+    imageInput.addEventListener("change", () => {
+
+        selectedImage = imageInput.files[0];
+
+        document.getElementById("result").textContent = "";
+        document.getElementById("error").textContent = "";
+        detectBtn.disabled = true;
+        canvas.style.display = "none";
+        preview.style.display = "none";
+
+        if (!selectedImage) return;
+
+        if (imageURL) URL.revokeObjectURL(imageURL);
+
+        imageURL = URL.createObjectURL(selectedImage);
+        preview.src = imageURL;
+
+        preview.onload = () => {
+            preview.style.display = "block";
+            detectBtn.disabled = false;
+        };
+
+        preview.onerror = () => {
+            document.getElementById("error").textContent =
+                "Image preview failed. Click Detect Cars to validate the file.";
+            detectBtn.disabled = false;
+        };
+    });
+
+    // Draw detection boxes on the canvas.
+    function drawBoxes(image, detections) {
+
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+
+        ctx.drawImage(image, 0, 0);
+
+        ctx.lineWidth = Math.max(2, canvas.width / 400);
+        ctx.strokeStyle = "lime";
+        ctx.fillStyle = "lime";
+        ctx.font = `bold ${Math.max(14, canvas.width / 55)}px Arial`;
+
+        detections.forEach(d => {
+
+            const b = d.box;
+
+            ctx.strokeRect(
+                b.x1, b.y1,
+                b.x2 - b.x1,
+                b.y2 - b.y1
+            );
+
+            ctx.fillText(
+                `Car ${d.confidence.toFixed(3)}`,
+                b.x1,
+                Math.max(20, b.y1 - 5)
+            );
+        });
+
+        canvas.style.display = "block";
+    }
+
+    // Send image to FastAPI for car detection.
+    detectBtn.addEventListener("click", async () => {
+
+        if (!selectedImage) return;
+
+        const formData = new FormData();
+        formData.append("file", selectedImage);
+
+        detectBtn.disabled = true;
+        detectBtn.textContent = "Detecting...";
+
+        document.getElementById("result").textContent = "";
+        document.getElementById("error").textContent = "";
+
+        try {
+
+            const response = await fetch(
+                `/api/v1/detect-cars?conf_threshold=${confidence.value}`,
+                {
+                    method: "POST",
+                    body: formData
+                }
+            );
+
+            const data = await response.json();
+            console.log(data);
+            if (!response.ok) {
+                throw new Error(data.detail || "Detection failed.");
+            }
+
+            document.getElementById("result").textContent =
+                `${data.car_count} cars found in ${data.processing_time_ms} ms`;
+
+            drawBoxes(preview, data.detections);
+
+            await loadHistory();
+
+        } catch (error) {
+
+            document.getElementById("error").textContent = error.message;
+
+        } finally {
+
+            detectBtn.disabled = false;
+            detectBtn.textContent = "Detect Cars";
+        }
+    });
+
+    // Load latest five scans from MongoDB.
+    async function loadHistory() {
+
+        const body = document.getElementById("historyBody");
+
+        try {
+
+            const response = await fetch("/api/v1/history?limit=5");
+
+            if (!response.ok) throw new Error("Unable to load history.");
+
+            const data = await response.json();
+
+            body.replaceChildren();
+
+            if (!data.history || data.history.length === 0) {
+                body.innerHTML = "<tr><td colspan='5'>No scans yet.</td></tr>";
+                return;
+            }
+
+            data.history.forEach(scan => {
+
+                const row = document.createElement("tr");
+
+                const values = [
+                    scan.filename || "-",
+                    scan.car_count ?? 0,
+                    scan.conf_threshold ?? "-",
+                    scan.processing_time_ms ?? "-",
+                    scan.created_at
+                        ? new Date(scan.created_at).toLocaleString()
+                        : "-"
+                ];
+
+                values.forEach(value => {
+                    const cell = document.createElement("td");
+                    cell.textContent = String(value);
+                    row.appendChild(cell);
+                });
+
+                body.appendChild(row);
+            });
+
+        } catch (error) {
+            body.replaceChildren();
+            const row = document.createElement("tr");
+            const cell = document.createElement("td");
+            cell.colSpan = 5;
+            cell.textContent = error.message;
+            row.appendChild(cell);
+            body.appendChild(row);
+        }
+    }
+
+    // Load history when the page opens.
+    loadHistory();
+
+</script>
+
+</body>
+</html>
